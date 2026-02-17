@@ -1,0 +1,12 @@
+# Binary (root only, not cmd/thermalprint/ directory)
+/thermalprint
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
