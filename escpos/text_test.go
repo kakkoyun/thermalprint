@@ -16,7 +16,7 @@ func TestText(t *testing.T) {
 		t.Fatalf("Text: %v", err)
 	}
 
-	want := append([]byte("Hello"), 0x0A)
+	want := []byte("Hello\n")
 	if got := buf.Bytes(); !bytes.Equal(got, want) {
 		t.Errorf("Text bytes = %x, want %x", got, want)
 	}
@@ -107,23 +107,23 @@ func TestSize(t *testing.T) {
 			want: []byte{0x1D, 0x21, 0x03},
 		},
 		{
-			name:    "width zero",
-			w:       0, h: 1,
+			name: "width zero",
+			w:    0, h: 1,
 			wantErr: true,
 		},
 		{
-			name:    "height zero",
-			w:       1, h: 0,
+			name: "height zero",
+			w:    1, h: 0,
 			wantErr: true,
 		},
 		{
-			name:    "width too large",
-			w:       9, h: 1,
+			name: "width too large",
+			w:    9, h: 1,
 			wantErr: true,
 		},
 		{
-			name:    "height too large",
-			w:       1, h: 9,
+			name: "height too large",
+			w:    1, h: 9,
 			wantErr: true,
 		},
 	}
@@ -188,19 +188,26 @@ func (errWriter) Write([]byte) (int, error) {
 func TestWriteError(t *testing.T) {
 	p := escpos.New(errWriter{})
 
-	if err := p.Init(); err == nil {
-		t.Error("Init on errWriter should return error")
+	tests := []struct {
+		name string
+		fn   func() error
+	}{
+		{"Init", p.Init},
+		{"Text", func() error { return p.Text("hello") }},
+		{"Bold", func() error { return p.Bold(true) }},
+		{"Underline", func() error { return p.Underline(true) }},
+		{"Cut", p.Cut},
+		{"LineFeed", p.LineFeed},
+		{"Align", func() error { return p.Align(escpos.AlignCenter) }},
+		{"Size", func() error { return p.Size(2, 2) }},
+		{"Feed", func() error { return p.Feed(1) }},
 	}
 
-	if err := p.Text("hello"); err == nil {
-		t.Error("Text on errWriter should return error")
-	}
-
-	if err := p.Bold(true); err == nil {
-		t.Error("Bold on errWriter should return error")
-	}
-
-	if err := p.Cut(); err == nil {
-		t.Error("Cut on errWriter should return error")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.fn(); err == nil {
+				t.Errorf("%s() on errWriter = nil, want error", tt.name)
+			}
+		})
 	}
 }

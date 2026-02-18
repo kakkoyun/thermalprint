@@ -1,11 +1,10 @@
 package transport
 
 import (
-	"runtime"
 	"testing"
 )
 
-func TestClassifyPort(t *testing.T) {
+func TestClassifyDarwin(t *testing.T) {
 	tests := []struct {
 		name string
 		port string
@@ -27,14 +26,10 @@ func TestClassifyPort(t *testing.T) {
 		{"macos tty (not cu)", "/dev/tty.usbserial-1420", ConnOther},
 	}
 
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS-specific port classification tests")
-	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := classifyPort(tt.port); got != tt.want {
-				t.Errorf("classifyPort(%q) = %v, want %v", tt.port, got, tt.want)
+			if got := classifyDarwin(tt.port); got != tt.want {
+				t.Errorf("classifyDarwin(%q) = %v, want %v", tt.port, got, tt.want)
 			}
 		})
 	}
@@ -65,7 +60,7 @@ func TestDiscover(t *testing.T) {
 	// Discover should not error even if no devices are connected.
 	devices, err := Discover()
 	if err != nil {
-		t.Fatalf("Discover: %v", err)
+		t.Fatalf("Discover() = %v, want nil", err)
 	}
 
 	t.Logf("Found %d serial device(s)", len(devices))
@@ -78,7 +73,7 @@ func TestDiscoverPrinters(t *testing.T) {
 	// DiscoverPrinters should not error even if no printers are connected.
 	printers, err := DiscoverPrinters()
 	if err != nil {
-		t.Fatalf("DiscoverPrinters: %v", err)
+		t.Fatalf("DiscoverPrinters() = %v, want nil", err)
 	}
 
 	t.Logf("Found %d printer device(s)", len(printers))
@@ -87,9 +82,9 @@ func TestDiscoverPrinters(t *testing.T) {
 	}
 
 	// Verify no ConnOther devices leak through
-	for _, d := range printers {
+	for i, d := range printers {
 		if d.Conn == ConnOther {
-			t.Errorf("DiscoverPrinters returned ConnOther device: %s", d.Port)
+			t.Errorf("printers[%d] = %s with ConnOther, want printer type", i, d.Port)
 		}
 	}
 }
@@ -97,11 +92,11 @@ func TestDiscoverPrinters(t *testing.T) {
 func TestConnTypeConstants(t *testing.T) {
 	// Verify all ConnType values are distinct
 	types := []ConnType{ConnUSB, ConnUSBPrinter, ConnBluetooth, ConnCUPS, ConnOther}
-	seen := make(map[ConnType]bool)
+	seen := make(map[ConnType]struct{})
 	for _, ct := range types {
-		if seen[ct] {
+		if _, exists := seen[ct]; exists {
 			t.Errorf("duplicate ConnType: %s", ct)
 		}
-		seen[ct] = true
+		seen[ct] = struct{}{}
 	}
 }

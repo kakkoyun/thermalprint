@@ -1,3 +1,5 @@
+// Command thermalprint sends ESC/POS commands to thermal printers
+// over serial, USB Printer Class, or CUPS connections.
 package main
 
 import (
@@ -12,7 +14,7 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stderr); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "thermalprint: %v\n", err)
 		os.Exit(1)
 	}
@@ -21,20 +23,21 @@ func main() {
 // run is the real entry point, separated from main for testability.
 // It parses flags, dispatches to subcommands, and returns errors
 // rather than calling os.Exit directly.
-func run(args []string, stdin io.Reader, stderr io.Writer) error {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return usageError()
 	}
 
 	switch args[0] {
 	case "discover":
-		return cmdDiscover(stderr)
+		return cmdDiscover(stdout)
 	case "print":
 		return cmdPrint(args[1:], stdin, stderr)
 	case "test":
 		return cmdTest(args[1:], stderr)
 	case "help", "--help", "-h":
-		return usageError()
+		fmt.Fprint(stdout, usageText())
+		return nil
 	default:
 		return fmt.Errorf("unknown command %q, run 'thermalprint help' for usage", args[0])
 	}
@@ -100,7 +103,7 @@ func openPrinter(f *printFlags) (*escpos.Printer, func() error, error) {
 		conn, err = transport.OpenUSB(transport.USBConfig{})
 	case "cups":
 		if f.cupsPrinter == "" {
-			return nil, nil, fmt.Errorf("--cups-printer is required with -t cups")
+			return nil, nil, fmt.Errorf("cups transport requires --cups-printer flag")
 		}
 		conn, err = transport.OpenCUPS(f.cupsPrinter)
 	case "auto", "":
@@ -109,7 +112,7 @@ func openPrinter(f *printFlags) (*escpos.Printer, func() error, error) {
 		return nil, nil, fmt.Errorf("unknown transport %q, use auto/serial/usb/cups", f.transport)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("open printer (%s transport): %w", f.transport, err)
 	}
 
 	p := escpos.New(conn)
@@ -121,7 +124,7 @@ func openSerial(f *printFlags) (io.WriteCloser, error) {
 	if device == "" {
 		d, err := transport.AutoDetect()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("auto-detect serial device: %w", err)
 		}
 		device = d
 	}
@@ -142,20 +145,18 @@ func openAuto(f *printFlags) (io.WriteCloser, error) {
 		return openSerial(f)
 	}
 
-	// Try USB Printer Class first
-	conn, err := transport.OpenUSB(transport.USBConfig{})
-	if err == nil {
+	// Try USB Printer Class first; fall through on failure
+	// since the device may not be USB.
+	if conn, err := transport.OpenUSB(transport.USBConfig{}); err == nil {
 		return conn, nil
 	}
 
-	// Try auto-detected serial port
-	device, err := transport.AutoDetect()
-	if err == nil {
-		conn, err := transport.OpenSerial(transport.SerialConfig{
+	// Try auto-detected serial port; fall through on failure.
+	if device, err := transport.AutoDetect(); err == nil {
+		if conn, err := transport.OpenSerial(transport.SerialConfig{
 			Device:   device,
 			BaudRate: f.baud,
-		})
-		if err == nil {
+		}); err == nil {
 			return conn, nil
 		}
 	}
@@ -177,46 +178,49 @@ func applyFormatting(p *escpos.Printer, f *printFlags) error {
 
 	if f.bold {
 		if err := p.Bold(true); err != nil {
-			return err
+			return fmt.Errorf("apply bold formatting: %w", err)
 		}
 	}
 
 	if f.size != 1 {
+		if f.size < 1 || f.size > escpos.MaxSizeMultiplier {
+			return fmt.Errorf("size %d out of range 1-%d", f.size, escpos.MaxSizeMultiplier)
+		}
 		if err := p.Size(uint8(f.size), uint8(f.size)); err != nil {
-			return err
+			return fmt.Errorf("apply size %d formatting: %w", f.size, err)
 		}
 	}
 
 	if align != escpos.AlignLeft {
 		if err := p.Align(align); err != nil {
-			return err
+			return fmt.Errorf("apply %s alignment: %w", f.align, err)
 		}
 	}
 
 	return nil
 }
 
-func cmdDiscover(_ io.Writer) error {
+func cmdDiscover(stdout io.Writer) error {
 	printers, err := transport.DiscoverPrinters()
 	if err != nil {
-		return err
+		return fmt.Errorf("discover printers: %w", err)
 	}
 
 	// Also show serial ports that aren't classified as printers
 	serial, err := transport.Discover()
 	if err != nil {
-		return err
+		return fmt.Errorf("discover serial ports: %w", err)
 	}
 
 	if len(printers) == 0 && len(serial) == 0 {
-		fmt.Println("No devices found.")
+		fmt.Fprintln(stdout, "No devices found.")
 		return nil
 	}
 
 	if len(printers) > 0 {
-		fmt.Println("Printer devices:")
+		fmt.Fprintln(stdout, "Printer devices:")
 		for _, d := range printers {
-			fmt.Printf("  %s [%s]\n", d.Port, d.Conn)
+			fmt.Fprintf(stdout, "  %s [%s]\n", d.Port, d.Conn)
 		}
 	}
 
@@ -228,9 +232,9 @@ func cmdDiscover(_ io.Writer) error {
 		}
 	}
 	if len(others) > 0 {
-		fmt.Println("Other serial ports:")
+		fmt.Fprintln(stdout, "Other serial ports:")
 		for _, d := range others {
-			fmt.Printf("  %s\n", d.Port)
+			fmt.Fprintf(stdout, "  %s\n", d.Port)
 		}
 	}
 
@@ -244,7 +248,7 @@ func cmdPrint(args []string, stdin io.Reader, stderr io.Writer) error {
 	f.register(fs)
 
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("parse print flags: %w", err)
 	}
 
 	// Determine text source: flag -f, positional args, or stdin
@@ -279,7 +283,7 @@ func cmdPrint(args []string, stdin io.Reader, stderr io.Writer) error {
 
 	if !f.noInit {
 		if err := p.Init(); err != nil {
-			return err
+			return fmt.Errorf("printer init: %w", err)
 		}
 	}
 
@@ -288,19 +292,33 @@ func cmdPrint(args []string, stdin io.Reader, stderr io.Writer) error {
 	}
 
 	if err := p.Text(text); err != nil {
-		return err
+		return fmt.Errorf("print text: %w", err)
 	}
 
 	if f.cut {
 		if err := p.Feed(3); err != nil {
-			return err
+			return fmt.Errorf("paper feed: %w", err)
 		}
 		if err := p.Cut(); err != nil {
-			return err
+			return fmt.Errorf("paper cut: %w", err)
 		}
 	}
 
 	return nil
+}
+
+// printStep runs a fallible printer operation and records the first error.
+// Subsequent calls are no-ops once an error has occurred. This follows
+// the "errors are values" pattern from the Go blog.
+type printStep struct {
+	err error
+}
+
+func (s *printStep) do(fn func() error) {
+	if s.err != nil {
+		return
+	}
+	s.err = fn()
 }
 
 func cmdTest(args []string, stderr io.Writer) error {
@@ -310,7 +328,7 @@ func cmdTest(args []string, stderr io.Writer) error {
 	f.register(fs)
 
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("parse test flags: %w", err)
 	}
 
 	p, cleanup, err := openPrinter(&f)
@@ -320,122 +338,67 @@ func cmdTest(args []string, stderr io.Writer) error {
 	defer func() { _ = cleanup() }()
 
 	if err := p.Init(); err != nil {
-		return err
+		return fmt.Errorf("printer init: %w", err)
 	}
+
+	s := &printStep{}
 
 	// Header
-	if err := p.Align(escpos.AlignCenter); err != nil {
-		return err
-	}
-	if err := p.Size(2, 2); err != nil {
-		return err
-	}
-	if err := p.Bold(true); err != nil {
-		return err
-	}
-	if err := p.Text("THERMALPRINT"); err != nil {
-		return err
-	}
-	if err := p.Size(1, 1); err != nil {
-		return err
-	}
-	if err := p.Bold(false); err != nil {
-		return err
-	}
-	if err := p.Text("Test Page"); err != nil {
-		return err
-	}
-	if err := p.Feed(1); err != nil {
-		return err
-	}
+	s.do(func() error { return p.Align(escpos.AlignCenter) })
+	s.do(func() error { return p.Size(2, 2) })
+	s.do(func() error { return p.Bold(true) })
+	s.do(func() error { return p.Text("THERMALPRINT") })
+	s.do(func() error { return p.Size(1, 1) })
+	s.do(func() error { return p.Bold(false) })
+	s.do(func() error { return p.Text("Test Page") })
+	s.do(func() error { return p.Feed(1) })
 
 	// Alignment tests
-	if err := p.Align(escpos.AlignLeft); err != nil {
-		return err
-	}
-	if err := p.Text("Left aligned"); err != nil {
-		return err
-	}
-	if err := p.Align(escpos.AlignCenter); err != nil {
-		return err
-	}
-	if err := p.Text("Center aligned"); err != nil {
-		return err
-	}
-	if err := p.Align(escpos.AlignRight); err != nil {
-		return err
-	}
-	if err := p.Text("Right aligned"); err != nil {
-		return err
-	}
-	if err := p.Align(escpos.AlignLeft); err != nil {
-		return err
-	}
-	if err := p.Feed(1); err != nil {
-		return err
-	}
+	s.do(func() error { return p.Align(escpos.AlignLeft) })
+	s.do(func() error { return p.Text("Left aligned") })
+	s.do(func() error { return p.Align(escpos.AlignCenter) })
+	s.do(func() error { return p.Text("Center aligned") })
+	s.do(func() error { return p.Align(escpos.AlignRight) })
+	s.do(func() error { return p.Text("Right aligned") })
+	s.do(func() error { return p.Align(escpos.AlignLeft) })
+	s.do(func() error { return p.Feed(1) })
 
 	// Bold test
-	if err := p.Bold(true); err != nil {
-		return err
-	}
-	if err := p.Text("Bold text"); err != nil {
-		return err
-	}
-	if err := p.Bold(false); err != nil {
-		return err
-	}
+	s.do(func() error { return p.Bold(true) })
+	s.do(func() error { return p.Text("Bold text") })
+	s.do(func() error { return p.Bold(false) })
 
 	// Underline test
-	if err := p.Underline(true); err != nil {
-		return err
-	}
-	if err := p.Text("Underlined text"); err != nil {
-		return err
-	}
-	if err := p.Underline(false); err != nil {
-		return err
-	}
+	s.do(func() error { return p.Underline(true) })
+	s.do(func() error { return p.Text("Underlined text") })
+	s.do(func() error { return p.Underline(false) })
 
 	// Size tests
-	for i := uint8(1); i <= 3; i++ {
-		if err := p.Size(i, i); err != nil {
-			return err
-		}
-		if err := p.Text(fmt.Sprintf("Size %d", i)); err != nil {
-			return err
-		}
+	for i := uint8(1); i <= 3 && s.err == nil; i++ {
+		s.do(func() error { return p.Size(i, i) })
+		s.do(func() error { return p.Text(fmt.Sprintf("Size %d", i)) })
 	}
-	if err := p.Size(1, 1); err != nil {
-		return err
-	}
+	s.do(func() error { return p.Size(1, 1) })
 
-	// Separator
-	if err := p.Feed(1); err != nil {
-		return err
-	}
-	if err := p.Text("--------------------------------"); err != nil {
-		return err
-	}
-	if err := p.Align(escpos.AlignCenter); err != nil {
-		return err
-	}
-	if err := p.Text("github.com/kakkoyun/thermalprint"); err != nil {
-		return err
-	}
-	if err := p.Align(escpos.AlignLeft); err != nil {
-		return err
-	}
+	// Separator and footer
+	s.do(func() error { return p.Feed(1) })
+	s.do(func() error { return p.Text("--------------------------------") })
+	s.do(func() error { return p.Align(escpos.AlignCenter) })
+	s.do(func() error { return p.Text("github.com/kakkoyun/thermalprint") })
+	s.do(func() error { return p.Align(escpos.AlignLeft) })
 
 	// Cut
-	if err := p.Feed(3); err != nil {
-		return err
+	s.do(func() error { return p.Feed(3) })
+	s.do(func() error { return p.Cut() })
+
+	if s.err != nil {
+		return fmt.Errorf("test page: %w", s.err)
 	}
-	return p.Cut()
+	return nil
 }
 
-func usageError() error {
-	return fmt.Errorf(`usage: thermalprint <command> [flags]
+func usageText() string {
+	return `usage: thermalprint <command> [flags]
 
 Commands:
   discover    List connected printer and serial devices
@@ -466,5 +429,10 @@ Examples:
   echo "Piped text" | thermalprint print --cut
 
 Note: USB transport requires sudo on macOS (kernel driver detach)
-      CUPS transport requires a configured raw queue (lp -o raw)`)
+      CUPS transport requires a configured raw queue (lp -o raw)
+`
+}
+
+func usageError() error {
+	return fmt.Errorf("no command specified\n\n%s", usageText())
 }

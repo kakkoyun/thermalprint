@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 
@@ -21,7 +22,8 @@ type SerialConfig struct {
 // which already satisfies io.ReadWriteCloser, but we wrap it
 // for clarity and to keep our transport API simple.
 type serialPort struct {
-	port serial.Port
+	port   serial.Port
+	device string
 }
 
 // OpenSerial opens a serial connection to a thermal printer.
@@ -31,13 +33,8 @@ func OpenSerial(cfg SerialConfig) (io.WriteCloser, error) {
 		return nil, fmt.Errorf("transport: device path is required")
 	}
 
-	baud := cfg.BaudRate
-	if baud == 0 {
-		baud = DefaultBaud
-	}
-
 	mode := &serial.Mode{
-		BaudRate: baud,
+		BaudRate: cmp.Or(cfg.BaudRate, DefaultBaud),
 		DataBits: 8,
 		Parity:   serial.NoParity,
 		StopBits: serial.OneStopBit,
@@ -48,20 +45,20 @@ func OpenSerial(cfg SerialConfig) (io.WriteCloser, error) {
 		return nil, fmt.Errorf("transport: open %s: %w", cfg.Device, err)
 	}
 
-	return &serialPort{port: port}, nil
+	return &serialPort{port: port, device: cfg.Device}, nil
 }
 
 func (s *serialPort) Write(data []byte) (int, error) {
 	n, err := s.port.Write(data)
 	if err != nil {
-		return n, fmt.Errorf("transport: serial write: %w", err)
+		return n, fmt.Errorf("transport: serial write %s: %w", s.device, err)
 	}
 	return n, nil
 }
 
 func (s *serialPort) Close() error {
 	if err := s.port.Close(); err != nil {
-		return fmt.Errorf("transport: serial close: %w", err)
+		return fmt.Errorf("transport: serial close %s: %w", s.device, err)
 	}
 	return nil
 }

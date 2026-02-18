@@ -1,3 +1,6 @@
+// Package transport provides connection backends for thermal printers,
+// including serial (USB/Bluetooth), USB Printer Class, and CUPS.
+// It also provides device discovery and auto-detection.
 package transport
 
 import (
@@ -35,10 +38,9 @@ func Discover() ([]DeviceInfo, error) {
 		return nil, fmt.Errorf("transport: enumerate ports: %w", err)
 	}
 
-	var devices []DeviceInfo
+	devices := make([]DeviceInfo, 0, len(ports))
 	for _, port := range ports {
-		info := DeviceInfo{Port: port, Conn: classifyPort(port)}
-		devices = append(devices, info)
+		devices = append(devices, DeviceInfo{Port: port, Conn: classifyPort(port)})
 	}
 	return devices, nil
 }
@@ -50,7 +52,7 @@ func Discover() ([]DeviceInfo, error) {
 func DiscoverPrinters() ([]DeviceInfo, error) {
 	var printers []DeviceInfo
 
-	// USB Printer Class devices (via gousb, may need root)
+	// USB discovery may fail without root privileges; non-fatal for discovery.
 	usbDevices, _ := DiscoverUSB()
 	for _, d := range usbDevices {
 		printers = append(printers, DeviceInfo{
@@ -59,7 +61,7 @@ func DiscoverPrinters() ([]DeviceInfo, error) {
 		})
 	}
 
-	// Serial ports (USB serial adapters and Bluetooth)
+	// Serial enumeration failure is non-fatal; return whatever was found so far.
 	all, err := Discover()
 	if err != nil {
 		return printers, nil
@@ -70,7 +72,7 @@ func DiscoverPrinters() ([]DeviceInfo, error) {
 		}
 	}
 
-	// CUPS printer queues
+	// CUPS may not be installed; non-fatal for discovery.
 	cupsQueues, _ := DiscoverCUPS()
 	for _, q := range cupsQueues {
 		printers = append(printers, DeviceInfo{
@@ -96,9 +98,9 @@ func AutoDetect() (string, error) {
 	// Priority order: USBPrinter > USB serial > Bluetooth > CUPS
 	priority := []ConnType{ConnUSBPrinter, ConnUSB, ConnBluetooth, ConnCUPS}
 	for _, ct := range priority {
-		for _, p := range printers {
-			if p.Conn == ct {
-				return p.Port, nil
+		for _, d := range printers {
+			if d.Conn == ct {
+				return d.Port, nil
 			}
 		}
 	}
@@ -113,9 +115,6 @@ func classifyPort(port string) ConnType {
 	case "linux":
 		return classifyLinux(port)
 	default:
-		if strings.HasPrefix(port, "COM") {
-			return ConnOther
-		}
 		return ConnOther
 	}
 }
@@ -138,6 +137,8 @@ func classifyDarwin(port string) ConnType {
 		return ConnBluetooth
 	}
 
+	// tty.* ports and other non-printer cu.* ports (debug consoles, etc.)
+	// are not classified as printer transports.
 	return ConnOther
 }
 

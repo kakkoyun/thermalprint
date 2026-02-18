@@ -1,18 +1,18 @@
 package transport
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 
 	"github.com/google/gousb"
 )
 
-// Known USB Vendor/Product IDs for thermal printers.
-// The YC3121 chip in the Netum NT-1809DD uses VID 0x0416, PID 0x5011.
-var knownPrinterIDs = []struct {
-	VID  gousb.ID
-	PID  gousb.ID
-	Desc string
+// knownPrinterIDs is a read-only table of recognized thermal printer USB IDs.
+var knownPrinterIDs = [...]struct {
+	vid  gousb.ID
+	pid  gousb.ID
+	desc string
 }{
 	{0x0416, 0x5011, "Netum NT-1809DD (YC3121)"},
 }
@@ -48,11 +48,11 @@ type usbWriter struct {
 // OpenUSB opens a USB Printer Class device for writing ESC/POS data.
 // On macOS, this requires root privileges because the kernel's
 // AppleUSBPrinter driver claims the device; gousb must detach it.
-func OpenUSB(ucfg USBConfig) (io.WriteCloser, error) {
+func OpenUSB(cfg USBConfig) (io.WriteCloser, error) {
 	ctx := gousb.NewContext()
 
-	vid := gousb.ID(ucfg.VID)
-	pid := gousb.ID(ucfg.PID)
+	vid := gousb.ID(cfg.VID)
+	pid := gousb.ID(cfg.PID)
 
 	var dev *gousb.Device
 	var err error
@@ -67,44 +67,51 @@ func OpenUSB(ucfg USBConfig) (io.WriteCloser, error) {
 		return nil, err
 	}
 
-	// Auto-detach kernel driver so we can claim the interface.
-	// On macOS the AppleUSBPrinter kext typically holds this device.
-	_ = dev.SetAutoDetach(true) // Best-effort; not all platforms support it
+	// Detach kernel driver (e.g., macOS AppleUSBPrinter kext) so we can
+	// claim the interface. Ignored on platforms that don't support it.
+	_ = dev.SetAutoDetach(true)
 
-	ifNum := ucfg.Interface
-	epAddr := ucfg.OutEndpoint
-	if epAddr == 0 {
-		epAddr = 0x03
-	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = dev.Close()
+			_ = ctx.Close()
+		}
+	}()
 
-	cfg, err := dev.Config(1)
+	ifNum := cfg.Interface
+	epAddr := cmp.Or(cfg.OutEndpoint, 0x03)
+
+	usbCfg, err := dev.Config(1)
 	if err != nil {
-		_ = dev.Close()
-		_ = ctx.Close()
 		return nil, fmt.Errorf("transport: usb config 1: %w", err)
 	}
+	defer func() {
+		if !ok {
+			_ = usbCfg.Close()
+		}
+	}()
 
-	intf, err := cfg.Interface(ifNum, 0)
+	intf, err := usbCfg.Interface(ifNum, 0)
 	if err != nil {
-		_ = cfg.Close()
-		_ = dev.Close()
-		_ = ctx.Close()
 		return nil, fmt.Errorf("transport: usb interface %d: %w", ifNum, err)
 	}
+	defer func() {
+		if !ok {
+			intf.Close() // gousb.Interface.Close() has no return value
+		}
+	}()
 
 	epOut, err := intf.OutEndpoint(epAddr)
 	if err != nil {
-		intf.Close()
-		_ = cfg.Close()
-		_ = dev.Close()
-		_ = ctx.Close()
 		return nil, fmt.Errorf("transport: usb endpoint 0x%02x: %w", epAddr, err)
 	}
 
+	ok = true
 	return &usbWriter{
 		ctx:   ctx,
 		dev:   dev,
-		cfg:   cfg,
+		cfg:   usbCfg,
 		intf:  intf,
 		epOut: epOut,
 	}, nil
@@ -147,13 +154,13 @@ func DiscoverUSB() ([]USBDeviceInfo, error) {
 
 	for _, known := range knownPrinterIDs {
 		devs, err := ctx.OpenDevices(func(desc *gousb.DeviceDesc) bool {
-			return desc.Vendor == known.VID && desc.Product == known.PID
+			return desc.Vendor == known.vid && desc.Product == known.pid
 		})
 		for _, d := range devs {
 			found = append(found, USBDeviceInfo{
-				VID:  uint16(known.VID),
-				PID:  uint16(known.PID),
-				Desc: known.Desc,
+				VID:  uint16(known.vid),
+				PID:  uint16(known.pid),
+				Desc: known.desc,
 				Bus:  d.Desc.Bus,
 				Addr: d.Desc.Address,
 			})
@@ -191,7 +198,7 @@ func openByID(ctx *gousb.Context, vid, pid gousb.ID) (*gousb.Device, error) {
 
 func openKnownPrinter(ctx *gousb.Context) (*gousb.Device, error) {
 	for _, known := range knownPrinterIDs {
-		dev, err := openByID(ctx, known.VID, known.PID)
+		dev, err := openByID(ctx, known.vid, known.pid)
 		if err == nil {
 			return dev, nil
 		}

@@ -1,3 +1,6 @@
+// Package escpos implements the ESC/POS thermal printer command protocol.
+// It provides a high-level API for sending text formatting, alignment,
+// and paper control commands to any io.Writer-backed printer connection.
 package escpos
 
 // ESC/POS command bytes.

@@ -49,11 +49,7 @@ func (p *Printer) Cut() error {
 
 // write is a helper that sends raw bytes to the underlying writer.
 func (p *Printer) write(data ...byte) error {
-	_, err := p.w.Write(data)
-	if err != nil {
-		return fmt.Errorf("escpos write: %w", err)
-	}
-	return nil
+	return p.writeBytes(data)
 }
 
 // writeBytes sends a byte slice to the underlying writer.
