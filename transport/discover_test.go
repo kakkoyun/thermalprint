@@ -5,29 +5,57 @@ import (
 	"testing"
 )
 
-func TestIsUSBSerial(t *testing.T) {
+func TestClassifyPort(t *testing.T) {
 	tests := []struct {
 		name string
 		port string
-		want bool
+		want ConnType
 	}{
-		// macOS patterns
-		{"macos usb serial", "/dev/cu.usbserial-1420", runtime.GOOS == "darwin"},
-		{"macos usb modem", "/dev/cu.usbmodem14201", runtime.GOOS == "darwin"},
-		{"macos wch usb serial", "/dev/cu.wchusbserial1420", runtime.GOOS == "darwin"},
-		{"macos bluetooth", "/dev/cu.Bluetooth-Incoming-Port", false},
-		{"macos tty (not cu)", "/dev/tty.usbserial-1420", false},
+		// macOS USB patterns
+		{"macos usb serial", "/dev/cu.usbserial-1420", ConnUSB},
+		{"macos usb modem", "/dev/cu.usbmodem14201", ConnUSB},
+		{"macos wch usb serial", "/dev/cu.wchusbserial1420", ConnUSB},
 
-		// Linux patterns
-		{"linux ttyUSB", "/dev/ttyUSB0", runtime.GOOS == "linux"},
-		{"linux ttyACM", "/dev/ttyACM0", runtime.GOOS == "linux"},
-		{"linux ttyS (not USB)", "/dev/ttyS0", false},
+		// macOS Bluetooth patterns
+		{"macos bluetooth printer", "/dev/cu.BlueToothPrinter", ConnBluetooth},
+		{"macos bt printer", "/dev/cu.BT-Printer-1234", ConnBluetooth},
+		{"macos nt printer", "/dev/cu.NT-1809DD", ConnBluetooth},
+
+		// macOS other
+		{"macos bluetooth incoming", "/dev/cu.Bluetooth-Incoming-Port", ConnOther},
+		{"macos debug console", "/dev/cu.debug-console", ConnOther},
+		{"macos tty (not cu)", "/dev/tty.usbserial-1420", ConnOther},
+	}
+
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific port classification tests")
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isUSBSerial(tt.port); got != tt.want {
-				t.Errorf("isUSBSerial(%q) = %v, want %v (GOOS=%s)", tt.port, got, tt.want, runtime.GOOS)
+			if got := classifyPort(tt.port); got != tt.want {
+				t.Errorf("classifyPort(%q) = %v, want %v", tt.port, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClassifyLinux(t *testing.T) {
+	tests := []struct {
+		name string
+		port string
+		want ConnType
+	}{
+		{"linux ttyUSB", "/dev/ttyUSB0", ConnUSB},
+		{"linux ttyACM", "/dev/ttyACM0", ConnUSB},
+		{"linux rfcomm", "/dev/rfcomm0", ConnBluetooth},
+		{"linux ttyS (not USB)", "/dev/ttyS0", ConnOther},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := classifyLinux(tt.port); got != tt.want {
+				t.Errorf("classifyLinux(%q) = %v, want %v", tt.port, got, tt.want)
 			}
 		})
 	}
@@ -40,10 +68,8 @@ func TestDiscover(t *testing.T) {
 		t.Fatalf("Discover: %v", err)
 	}
 
-	// We can't assert specific devices in CI, but the slice should be non-nil
-	// (go.bug.st/serial returns an empty slice, not nil, when no ports exist).
 	t.Logf("Found %d serial device(s)", len(devices))
 	for _, d := range devices {
-		t.Logf("  %s (USB=%v)", d.Port, d.IsUSB)
+		t.Logf("  %s (%s)", d.Port, d.Conn)
 	}
 }

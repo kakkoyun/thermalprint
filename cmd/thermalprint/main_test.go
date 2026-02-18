@@ -47,14 +47,26 @@ func TestRunUnknownCommand(t *testing.T) {
 	}
 }
 
-func TestRunPrintNoDevice(t *testing.T) {
-	// Print with text but no device connected should fail at device detection.
+func TestRunPrintBadDevice(t *testing.T) {
+	// Print with an explicit non-existent device should fail at serial open.
 	var stderr bytes.Buffer
 	stdin := strings.NewReader("test text")
-	err := run([]string{"print"}, stdin, &stderr)
+	err := run([]string{"print", "-d", "/dev/nonexistent"}, stdin, &stderr)
 	if err == nil {
-		t.Fatal("print without device should return error")
+		t.Fatal("print with bad device should return error")
 	}
-	// Should fail at auto-detect or serial open, not at parsing
 	t.Logf("Expected error: %v", err)
+}
+
+func TestRunPrintNoText(t *testing.T) {
+	// Print with empty stdin and no args should fail with "no text to print".
+	var stderr bytes.Buffer
+	stdin := strings.NewReader("")
+	err := run([]string{"print", "-d", "/dev/nonexistent"}, stdin, &stderr)
+	if err == nil {
+		t.Fatal("print with no text should return error")
+	}
+	if !strings.Contains(err.Error(), "no text") {
+		t.Errorf("error should mention no text, got: %v", err)
+	}
 }

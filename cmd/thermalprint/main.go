@@ -144,8 +144,8 @@ func cmdDiscover(_ io.Writer) error {
 	fmt.Println("Serial devices:")
 	for _, d := range devices {
 		tag := ""
-		if d.IsUSB {
-			tag = " [USB]"
+		if d.Conn != transport.ConnOther {
+			tag = fmt.Sprintf(" [%s]", d.Conn)
 		}
 		fmt.Printf("  %s%s\n", d.Port, tag)
 	}

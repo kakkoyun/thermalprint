@@ -8,22 +8,25 @@ import (
 	"go.bug.st/serial"
 )
 
+// ConnType describes how a serial port connects to the host.
+type ConnType string
+
+const (
+	ConnUSB       ConnType = "USB"
+	ConnBluetooth ConnType = "Bluetooth"
+	ConnOther     ConnType = "Other"
+)
+
 // DeviceInfo describes a discovered serial device.
 type DeviceInfo struct {
 	Port string
-	// IsUSB indicates whether the port matches USB serial naming conventions.
-	IsUSB bool
+	Conn ConnType
 }
 
-// Discover scans for available serial ports and returns those that look
-// like USB serial devices. On macOS, USB serial adapters appear as
-// /dev/cu.usbserial-* or /dev/cu.usbmodem-*. On Linux, they appear as
-// /dev/ttyUSB* or /dev/ttyACM*.
-//
-// The filtering is heuristic-based since go.bug.st/serial doesn't expose
-// USB VID/PID on all platforms. For most thermal printers connected via
-// USB-to-serial chips (CH340, CP210x, PL2303), the naming conventions
-// are reliable enough.
+// Discover scans for available serial ports and classifies each one
+// by connection type. On macOS, USB serial adapters appear as
+// /dev/cu.usbserial-* or /dev/cu.usbmodem-*, and Bluetooth serial
+// ports appear as /dev/cu.BlueToothPrinter or similar.
 func Discover() ([]DeviceInfo, error) {
 	ports, err := serial.GetPortsList()
 	if err != nil {
@@ -32,58 +35,94 @@ func Discover() ([]DeviceInfo, error) {
 
 	var devices []DeviceInfo
 	for _, port := range ports {
-		info := DeviceInfo{Port: port, IsUSB: isUSBSerial(port)}
+		info := DeviceInfo{Port: port, Conn: classifyPort(port)}
 		devices = append(devices, info)
 	}
 	return devices, nil
 }
 
-// DiscoverUSB returns only USB serial devices, filtering out
-// Bluetooth and other serial ports.
-func DiscoverUSB() ([]DeviceInfo, error) {
+// DiscoverPrinters returns serial ports that are likely thermal printers:
+// USB serial devices and Bluetooth printer ports. Filters out debug consoles,
+// dial-in (tty.) ports, and other non-printer serial ports.
+func DiscoverPrinters() ([]DeviceInfo, error) {
 	all, err := Discover()
 	if err != nil {
 		return nil, err
 	}
 
-	var usb []DeviceInfo
+	var printers []DeviceInfo
 	for _, d := range all {
-		if d.IsUSB {
-			usb = append(usb, d)
+		if d.Conn == ConnUSB || d.Conn == ConnBluetooth {
+			printers = append(printers, d)
 		}
 	}
-	return usb, nil
+	return printers, nil
 }
 
-// AutoDetect returns the first USB serial device found, or an error
-// if none are available. This is the default device selection strategy
-// when the user doesn't specify --device.
+// AutoDetect returns the first likely printer device found.
+// It prefers USB serial devices over Bluetooth.
 func AutoDetect() (string, error) {
-	usb, err := DiscoverUSB()
+	printers, err := DiscoverPrinters()
 	if err != nil {
 		return "", err
 	}
-	if len(usb) == 0 {
-		return "", fmt.Errorf("transport: no USB serial devices found")
+	if len(printers) == 0 {
+		return "", fmt.Errorf("transport: no printer devices found (USB or Bluetooth)")
 	}
-	return usb[0].Port, nil
+
+	// Prefer USB over Bluetooth
+	for _, p := range printers {
+		if p.Conn == ConnUSB {
+			return p.Port, nil
+		}
+	}
+	return printers[0].Port, nil
 }
 
-// isUSBSerial checks whether a port name matches USB serial conventions.
-func isUSBSerial(port string) bool {
+// classifyPort determines the connection type from the port name.
+func classifyPort(port string) ConnType {
 	switch runtime.GOOS {
 	case "darwin":
-		// macOS: /dev/cu.usbserial-*, /dev/cu.usbmodem*, /dev/cu.wchusbserial*
-		// The "cu." prefix is for callout devices (outgoing); "tty." is for dial-in.
-		// We use cu. because we're initiating communication.
-		return strings.Contains(port, "cu.usbserial") ||
-			strings.Contains(port, "cu.usbmodem") ||
-			strings.Contains(port, "cu.wchusbserial")
+		return classifyDarwin(port)
 	case "linux":
-		return strings.Contains(port, "ttyUSB") ||
-			strings.Contains(port, "ttyACM")
+		return classifyLinux(port)
 	default:
-		// On Windows, all COM ports are candidates
-		return strings.HasPrefix(port, "COM")
+		if strings.HasPrefix(port, "COM") {
+			return ConnOther
+		}
+		return ConnOther
 	}
+}
+
+// classifyDarwin classifies macOS serial port names.
+// On macOS, serial ports come in pairs: cu.* (callout) and tty.* (dial-in).
+// We only care about cu.* since we're initiating communication.
+func classifyDarwin(port string) ConnType {
+	// USB serial adapters (CH340, CP210x, PL2303, WCH)
+	if strings.Contains(port, "cu.usbserial") ||
+		strings.Contains(port, "cu.usbmodem") ||
+		strings.Contains(port, "cu.wchusbserial") {
+		return ConnUSB
+	}
+
+	// Bluetooth serial ports that look like printers
+	if strings.Contains(port, "cu.BlueToothPrinter") ||
+		strings.Contains(port, "cu.BT-Printer") ||
+		strings.Contains(port, "cu.NT-") {
+		return ConnBluetooth
+	}
+
+	return ConnOther
+}
+
+// classifyLinux classifies Linux serial port names.
+func classifyLinux(port string) ConnType {
+	if strings.Contains(port, "ttyUSB") ||
+		strings.Contains(port, "ttyACM") {
+		return ConnUSB
+	}
+	if strings.Contains(port, "rfcomm") {
+		return ConnBluetooth
+	}
+	return ConnOther
 }
