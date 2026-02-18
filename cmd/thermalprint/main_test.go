@@ -70,3 +70,47 @@ func TestRunPrintNoText(t *testing.T) {
 		t.Errorf("error should mention no text, got: %v", err)
 	}
 }
+
+func TestRunPrintUnknownTransport(t *testing.T) {
+	var stderr bytes.Buffer
+	stdin := strings.NewReader("test text")
+	err := run([]string{"print", "-t", "invalid"}, stdin, &stderr)
+	if err == nil {
+		t.Fatal("unknown transport should return error")
+	}
+	if !strings.Contains(err.Error(), "unknown transport") {
+		t.Errorf("error should mention unknown transport, got: %v", err)
+	}
+}
+
+func TestRunPrintCUPSNoPrinter(t *testing.T) {
+	var stderr bytes.Buffer
+	stdin := strings.NewReader("test text")
+	err := run([]string{"print", "-t", "cups"}, stdin, &stderr)
+	if err == nil {
+		t.Fatal("cups without --cups-printer should return error")
+	}
+	if !strings.Contains(err.Error(), "cups-printer") {
+		t.Errorf("error should mention cups-printer, got: %v", err)
+	}
+}
+
+func TestRunPrintSerialBadDevice(t *testing.T) {
+	var stderr bytes.Buffer
+	stdin := strings.NewReader("test text")
+	err := run([]string{"print", "-t", "serial", "-d", "/dev/nonexistent"}, stdin, &stderr)
+	if err == nil {
+		t.Fatal("serial with bad device should return error")
+	}
+}
+
+func TestUsageContainsTransport(t *testing.T) {
+	err := usageError()
+	msg := err.Error()
+
+	for _, keyword := range []string{"--transport", "--cups-printer", "usb", "cups", "sudo"} {
+		if !strings.Contains(msg, keyword) {
+			t.Errorf("usage should contain %q", keyword)
+		}
+	}
+}

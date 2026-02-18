@@ -73,3 +73,35 @@ func TestDiscover(t *testing.T) {
 		t.Logf("  %s (%s)", d.Port, d.Conn)
 	}
 }
+
+func TestDiscoverPrinters(t *testing.T) {
+	// DiscoverPrinters should not error even if no printers are connected.
+	printers, err := DiscoverPrinters()
+	if err != nil {
+		t.Fatalf("DiscoverPrinters: %v", err)
+	}
+
+	t.Logf("Found %d printer device(s)", len(printers))
+	for _, d := range printers {
+		t.Logf("  %s (%s)", d.Port, d.Conn)
+	}
+
+	// Verify no ConnOther devices leak through
+	for _, d := range printers {
+		if d.Conn == ConnOther {
+			t.Errorf("DiscoverPrinters returned ConnOther device: %s", d.Port)
+		}
+	}
+}
+
+func TestConnTypeConstants(t *testing.T) {
+	// Verify all ConnType values are distinct
+	types := []ConnType{ConnUSB, ConnUSBPrinter, ConnBluetooth, ConnCUPS, ConnOther}
+	seen := make(map[ConnType]bool)
+	for _, ct := range types {
+		if seen[ct] {
+			t.Errorf("duplicate ConnType: %s", ct)
+		}
+		seen[ct] = true
+	}
+}

@@ -42,14 +42,16 @@ func run(args []string, stdin io.Reader, stderr io.Writer) error {
 
 // printFlags holds the shared flags for the print and test commands.
 type printFlags struct {
-	device string
-	baud   int
-	bold   bool
-	size   int
-	align  string
-	cut    bool
-	noInit bool
-	file   string
+	device      string
+	baud        int
+	transport   string
+	cupsPrinter string
+	bold        bool
+	size        int
+	align       string
+	cut         bool
+	noInit      bool
+	file        string
 }
 
 func (f *printFlags) register(fs *flag.FlagSet) {
@@ -57,6 +59,9 @@ func (f *printFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.device, "d", "", "serial device path (shorthand)")
 	fs.IntVar(&f.baud, "baud", transport.DefaultBaud, "baud rate")
 	fs.IntVar(&f.baud, "b", transport.DefaultBaud, "baud rate (shorthand)")
+	fs.StringVar(&f.transport, "transport", "auto", "transport: auto, serial, usb, cups")
+	fs.StringVar(&f.transport, "t", "auto", "transport (shorthand)")
+	fs.StringVar(&f.cupsPrinter, "cups-printer", "", "CUPS queue name (required for -t cups)")
 	fs.BoolVar(&f.bold, "bold", false, "print in bold")
 	fs.IntVar(&f.size, "size", 1, "text size multiplier (1-8)")
 	fs.StringVar(&f.align, "align", "left", "alignment: left, center, right")
@@ -78,28 +83,89 @@ func (f *printFlags) alignment() (escpos.Alignment, error) {
 	}
 }
 
-// openPrinter resolves the device path and returns a connected Printer
-// along with a cleanup function.
+// openPrinter resolves the transport and returns a connected Printer
+// along with a cleanup function. Transport selection:
+//   - "auto": try USB Printer Class → Bluetooth serial → CUPS
+//   - "serial": use -d device path (or auto-detect serial port)
+//   - "usb": use USB Printer Class via gousb (requires sudo on macOS)
+//   - "cups": use CUPS raw queue via lp (requires --cups-printer)
 func openPrinter(f *printFlags) (*escpos.Printer, func() error, error) {
-	device := f.device
-	if device == "" {
-		d, err := transport.AutoDetect()
-		if err != nil {
-			return nil, nil, err
-		}
-		device = d
-	}
+	var conn io.WriteCloser
+	var err error
 
-	conn, err := transport.OpenSerial(transport.SerialConfig{
-		Device:   device,
-		BaudRate: f.baud,
-	})
+	switch strings.ToLower(f.transport) {
+	case "serial":
+		conn, err = openSerial(f)
+	case "usb":
+		conn, err = transport.OpenUSB(transport.USBConfig{})
+	case "cups":
+		if f.cupsPrinter == "" {
+			return nil, nil, fmt.Errorf("--cups-printer is required with -t cups")
+		}
+		conn, err = transport.OpenCUPS(f.cupsPrinter)
+	case "auto", "":
+		conn, err = openAuto(f)
+	default:
+		return nil, nil, fmt.Errorf("unknown transport %q, use auto/serial/usb/cups", f.transport)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 
 	p := escpos.New(conn)
 	return p, conn.Close, nil
+}
+
+func openSerial(f *printFlags) (io.WriteCloser, error) {
+	device := f.device
+	if device == "" {
+		d, err := transport.AutoDetect()
+		if err != nil {
+			return nil, err
+		}
+		device = d
+	}
+	return transport.OpenSerial(transport.SerialConfig{
+		Device:   device,
+		BaudRate: f.baud,
+	})
+}
+
+// openAuto tries transports in priority order:
+// 1. Explicit device path (serial)
+// 2. USB Printer Class (if available)
+// 3. Auto-detected serial port (USB serial or Bluetooth)
+// 4. CUPS (if --cups-printer is set)
+func openAuto(f *printFlags) (io.WriteCloser, error) {
+	// If a device path is given, use serial directly
+	if f.device != "" {
+		return openSerial(f)
+	}
+
+	// Try USB Printer Class first
+	conn, err := transport.OpenUSB(transport.USBConfig{})
+	if err == nil {
+		return conn, nil
+	}
+
+	// Try auto-detected serial port
+	device, err := transport.AutoDetect()
+	if err == nil {
+		conn, err := transport.OpenSerial(transport.SerialConfig{
+			Device:   device,
+			BaudRate: f.baud,
+		})
+		if err == nil {
+			return conn, nil
+		}
+	}
+
+	// Try CUPS if printer name is provided
+	if f.cupsPrinter != "" {
+		return transport.OpenCUPS(f.cupsPrinter)
+	}
+
+	return nil, fmt.Errorf("no printer found (try -t serial/usb/cups or -d /dev/...)")
 }
 
 // applyFormatting sets bold, size, and alignment based on flags.
@@ -131,24 +197,43 @@ func applyFormatting(p *escpos.Printer, f *printFlags) error {
 }
 
 func cmdDiscover(_ io.Writer) error {
-	devices, err := transport.Discover()
+	printers, err := transport.DiscoverPrinters()
 	if err != nil {
 		return err
 	}
 
-	if len(devices) == 0 {
-		fmt.Println("No serial devices found.")
+	// Also show serial ports that aren't classified as printers
+	serial, err := transport.Discover()
+	if err != nil {
+		return err
+	}
+
+	if len(printers) == 0 && len(serial) == 0 {
+		fmt.Println("No devices found.")
 		return nil
 	}
 
-	fmt.Println("Serial devices:")
-	for _, d := range devices {
-		tag := ""
-		if d.Conn != transport.ConnOther {
-			tag = fmt.Sprintf(" [%s]", d.Conn)
+	if len(printers) > 0 {
+		fmt.Println("Printer devices:")
+		for _, d := range printers {
+			fmt.Printf("  %s [%s]\n", d.Port, d.Conn)
 		}
-		fmt.Printf("  %s%s\n", d.Port, tag)
 	}
+
+	// Show other serial ports for reference
+	var others []transport.DeviceInfo
+	for _, d := range serial {
+		if d.Conn == transport.ConnOther {
+			others = append(others, d)
+		}
+	}
+	if len(others) > 0 {
+		fmt.Println("Other serial ports:")
+		for _, d := range others {
+			fmt.Printf("  %s\n", d.Port)
+		}
+	}
+
 	return nil
 }
 
@@ -190,7 +275,7 @@ func cmdPrint(args []string, stdin io.Reader, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer func() { _ = cleanup() }()
 
 	if !f.noInit {
 		if err := p.Init(); err != nil {
@@ -232,7 +317,7 @@ func cmdTest(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer func() { _ = cleanup() }()
 
 	if err := p.Init(); err != nil {
 		return err
@@ -353,13 +438,17 @@ func usageError() error {
 	return fmt.Errorf(`usage: thermalprint <command> [flags]
 
 Commands:
-  discover    List connected serial devices
+  discover    List connected printer and serial devices
   print       Print text (from args, file, or stdin)
   test        Print a test page with formatting samples
 
-Print flags:
-  -d, --device   Serial device path (default: auto-detect)
-  -b, --baud     Baud rate (default: 9600)
+Transport flags:
+  -t, --transport      Transport: auto, serial, usb, cups (default: auto)
+  -d, --device         Serial device path (default: auto-detect)
+  -b, --baud           Baud rate (default: 9600)
+  --cups-printer       CUPS queue name (required for -t cups)
+
+Format flags:
   -f             File to print
   --bold         Print in bold
   --size         Text size multiplier 1-8 (default: 1)
@@ -370,7 +459,12 @@ Print flags:
 Examples:
   thermalprint discover
   thermalprint print "Hello World" --cut
+  thermalprint print -d /dev/cu.BlueToothPrinter "Hello Bluetooth"
+  sudo thermalprint print -t usb "Hello USB"
+  thermalprint print -t cups --cups-printer USB_Portable_Printer "Hello CUPS"
   thermalprint print -f receipt.txt --cut
   echo "Piped text" | thermalprint print --cut
-  npx claude-receipts generate --output console | thermalprint print --cut`)
+
+Note: USB transport requires sudo on macOS (kernel driver detach)
+      CUPS transport requires a configured raw queue (lp -o raw)`)
 }
