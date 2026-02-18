@@ -105,4 +105,4 @@ make clean      # Remove binary
 
 ## License
 
-MIT
+[MIT](LICENSE)
